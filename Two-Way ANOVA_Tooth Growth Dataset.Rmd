@@ -1,0 +1,293 @@
+---
+title: "BIO2105: Biostatistics — Two-Way Between-Subjects ANOVA"
+subtitle: "Analysis of the ToothGrowth Dataset"
+author: "Cedrick A. Cataggatan"
+date: "`r Sys.Date()`"
+output:
+---
+
+```{r setup, include=FALSE}
+# Global chunk options: show code and output cleanly, suppress package startup messages
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 7,
+  fig.height = 4.5
+)
+```
+
+# Setup and Packages
+
+```{r load-packages}
+library(datasets)
+library(dplyr)
+library(ggplot2)
+library(car)        # For Levene's test and Type III ANOVA
+library(emmeans)    # For simple-effects post-hoc comparisons
+library(effectsize) # For partial eta-squared
+library(knitr)      # For clean report tables
+```
+
+---
+
+# 1. Data Importation and Preparation
+
+```{r part1-data-prep}
+# 1. Load built-in dataset
+data("ToothGrowth", package = "datasets")
+
+# 2. Examine dataset structure and summary
+head(ToothGrowth)
+str(ToothGrowth)
+summary(ToothGrowth)
+dim(ToothGrowth)
+
+# 3. Check for missing observations in len, supp, and dose
+colSums(is.na(ToothGrowth[, c("len", "supp", "dose")]))
+tg_clean <- na.omit(ToothGrowth[, c("len", "supp", "dose")])
+
+# 4. Ensure supp and dose are treated as categorical factors
+tg_clean$supp <- factor(tg_clean$supp, levels = c("OJ", "VC"))
+tg_clean$dose <- factor(tg_clean$dose, levels = c(0.5, 1.0, 2.0))
+
+# 5. Frequency table across supplement-by-dose combinations
+freq_table <- table(Supplement = tg_clean$supp, Dose = tg_clean$dose)
+kable(freq_table, caption = "Table 1: Observation Counts by Supplement Type and Dose (mg/day)")
+
+# 6. Final sample size
+cat("Final sample size used in the analysis (N):", nrow(tg_clean), "\n")
+```
+
+**Part 1 Summary:**
+
+* **Dataset Inspection:** `ToothGrowth` contains `r nrow(ToothGrowth)` observations across `r ncol(ToothGrowth)` variables (`len`, `supp`, and `dose`).
+
+* **Missing Values:** There are `0` missing observations in `len`, `supp`, and `dose`; no records were excluded.
+
+* **Balanced Design Confirmation:** Every cell in the $2 \times 3$ design contains exactly **$n = 10$** observations. Because sample sizes are equal across all six treatment combinations, the design is **balanced**.
+
+* **Final Sample Size:** **$N = 60$** guinea pigs.
+
+---
+
+# III.2 Part 2: Descriptive Statistics and Data Visualization
+
+```{r part2-descriptives}
+# 1 & 2. Sample size, mean, and standard deviation per group
+desc_stats <- tg_clean %>%
+  group_by(supp, dose) %>%
+  summarise(
+    n = n(),
+    Mean = round(mean(len), 2),
+    SD = round(sd(len), 2),
+    .groups = "drop"
+  )
+
+kable(desc_stats, caption = "Table 2: Descriptive Statistics of Tooth Length by Supplement and Dose")
+```
+
+```{r part2-plots}
+# 1. Boxplots of tooth length grouped by supplement type and dose
+ggplot(tg_clean, aes(x = dose, y = len, fill = supp)) +
+  geom_boxplot(position = position_dodge(0.8), width = 0.7, alpha = 0.85) +
+  scale_fill_manual(values = c("OJ" = "#E69F00", "VC" = "#56B4E9"),
+                    labels = c("Orange Juice (OJ)", "Ascorbic Acid (VC)")) +
+  labs(
+    title = "Tooth (Odontoblast) Length by Supplement Type and Dose",
+    x = "Vitamin C Dose (mg/day)",
+    y = "Tooth Length (microns)",
+    fill = "Supplement Type"
+  ) +
+  theme_minimal()
+
+# 2. Interaction plot showing mean tooth length (+/- 1 SD)
+ggplot(desc_stats, aes(x = dose, y = Mean, group = supp, color = supp)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = Mean - SD, ymax = Mean + SD), width = 0.1) +
+  scale_color_manual(values = c("OJ" = "#E69F00", "VC" = "#56B4E9"),
+                     labels = c("Orange Juice (OJ)", "Ascorbic Acid (VC)")) +
+  labs(
+    title = "Interaction Plot: Mean Tooth Length Across Dose and Supplement",
+    subtitle = "Error bars represent +/- 1 standard deviation",
+    x = "Vitamin C Dose (mg/day)",
+    y = "Mean Tooth Length (microns)",
+    color = "Supplement Type"
+  ) +
+  theme_minimal()
+```
+
+**Observed Differences:**  
+
+Mean tooth length increases markedly as vitamin C dosage rises from $0.5$ to $2.0\text{ mg/day}$ for both delivery methods. At lower and moderate doses ($0.5$ and $1.0\text{ mg/day}$), orange juice (`OJ`) yields substantially greater mean tooth length than ascorbic acid (`VC`) ($13.23$ vs. $7.98$, and $22.70$ vs. $16.77$, respectively). At the highest dose ($2.0\text{ mg/day}$), however, the lines converge and both supplements produce nearly identical mean tooth lengths ($26.06$ vs. $26.14$).
+
+---
+
+# 3. Assumption Checking
+
+```{r assumption}
+# Configure sum-to-zero contrasts for Type III Sums of Squares compatibility
+options(contrasts = c("contr.sum", "contr.poly"))
+
+# Fit the Two-Way ANOVA model
+anova_model <- lm(len ~ supp * dose, data = tg_clean)
+
+# B. Normality of Residuals: Q-Q Plot & Shapiro-Wilk Test
+par(mfrow = c(1, 2))
+plot(anova_model, which = 2, main = "Normal Q-Q Plot of Residuals")
+plot(anova_model, which = 1, main = "Residuals vs. Fitted Values")
+par(mfrow = c(1, 1))
+
+shapiro_res <- shapiro.test(residuals(anova_model))
+shapiro_res
+
+# C. Homogeneity of Variances: Levene's Test across the 6 treatment cells
+levene_res <- leveneTest(len ~ interaction(supp, dose), data = tg_clean, center = median)
+levene_res
+```
+
+### Assumption Evaluation
+
+1. **A. Independence of Observations**
+
+   * **Study Design:** Each observation represents one distinct guinea pig randomly assigned to a single supplement-by-dose treatment group ($N = 60$ independent subjects), supporting between-subjects independence.
+   
+   * **Why Statistical Tests Cannot Confirm Independence:** Tests such as Shapiro–Wilk and Levene's evaluate distributional normality and group variance equality, respectively; neither assesses autocorrelation or clustering across subjects. Independence is strictly a property of experimental design and sampling protocol.
+   
+   * **Dataset Limitations:** The built-in dataset lacks metadata on cage grouping, littermates, temporal batch ordering, or laboratory personnel, which limits verification against unmeasured clustering.
+
+2. **B. Normality of Residuals**
+
+   * **Visual & Formal Assessment:** Points in the Normal Q–Q plot closely follow the theoretical diagonal reference line. The Shapiro–Wilk test yields **$W = `r round(shapiro_res$statistic, 4)`$, $p = `r round(shapiro_res$p.value, 4)`$**. Because $p > 0.05$, we fail to reject the null hypothesis of normality; the residuals do not significantly depart from a normal distribution.
+
+3. **C. Homogeneity of Variances**
+
+   * **Levene’s Test:** Across the six supplement-by-dose groups, Levene's test yields **$F(5, 54) = `r round(levene_res[1, "F value"], 4)`$, $p = `r round(levene_res[1, "Pr(>F)"], 4)`$**. Because $p > 0.05$, the assumption of equal variances across treatment combinations is satisfied.
+
+4. **D. Outlier and Residual Diagnostics**
+
+   * **Boxplots:** Two mild statistical outliers appear under the $1.5 \times \text{IQR}$ criterion (one upper observation in `VC–1.0` at $22.5$ and one in `OJ–2.0` at $30.9$). Because these observations lie within plausible biological variation and there is no evidence of recording error, **no observations were removed**.
+   
+   * **Residuals vs. Fitted Plot:** Residuals scatter randomly around zero without funneling or curvature, indicating no serious violations of linearity or homoscedasticity.
+   
+   
+
+# 4. Two-Way ANOVA
+
+```{r part4-anova}
+# Conduct Type III Two-Way ANOVA using car::Anova with contr.sum coding
+anova_table <- Anova(anova_model, type = "III")
+anova_table
+```
+
+### Method & Sums-of-Squares Specification
+
+The factorial model `len ~ supp * dose` was evaluated using `car::Anova(..., type = "III")` with orthogonal sum-to-zero contrasts (`contr.sum`). Because the experimental design is completely balanced ($n = 10$ per cell), **Type I, Type II, and Type III Sums of Squares yield identical $F$-statistics and $p$-values**.
+
+### Hypothesis Test Results ($\alpha = 0.05$)
+
+* **Hypothesis 3 — Interaction Effect (`supp:dose`, Evaluated First):**
+
+  * **Result:** $F(2, 54) = 4.11$, $p = 0.0219$
+  
+  * **Decision:** **Reject $H_0$.**
+  
+  * **Biological Interpretation:** There is a statistically significant interaction between supplement type and vitamin C dose. The effect of delivery method (orange juice vs. ascorbic acid) on odontoblast growth depends on the dosage level administered.
+
+* **Hypothesis 1 — Main Effect of Supplement Type (`supp`):**
+
+  * **Result:** $F(1, 54) = 15.57$, $p = 0.00023$
+  
+  * **Decision:** **Reject $H_0$.**
+  
+  * **Biological Interpretation:** Averaged across all three dose levels, guinea pigs receiving orange juice exhibit significantly greater mean tooth length than those receiving ascorbic acid, though this averaged difference must be qualified by the significant interaction.
+
+* **Hypothesis 2 — Main Effect of Dose (`dose`):**
+
+  * **Result:** $F(2, 54) = 92.00$, $p = 4.05 \times 10^{-18}$ ($p < 0.0001$)
+  
+  * **Decision:** **Reject $H_0$.**
+  
+  * **Biological Interpretation:** Mean tooth length differs significantly across the three vitamin C dose levels ($0.5$, $1.0$, and $2.0\text{ mg/day}$), demonstrating a strong dose-response relationship.
+
+
+
+# 5. Post-Hoc Analysis and Effect Size
+
+```{r part5-posthoc-effectsize}
+# 1. Partial Eta-Squared Effect Sizes
+eta_sq <- eta_squared(anova_table, partial = TRUE)
+kable(eta_sq, digits = 4, caption = "Table 3: Partial Eta-Squared Effect Sizes")
+
+
+# 2. Simple Effects: Supplement differences within each Dose level (Holm-adjusted)
+
+emm_supp_by_dose <- emmeans(anova_model, ~ supp | dose)
+pairs_supp <- pairs(emm_supp_by_dose, adjust = "holm")
+kable(summary(pairs_supp), digits = 4,
+caption = "Table 4: Simple Effects of Supplement Type Within Each Dose (Holm-Adjusted)")
+
+# 3 Simple Effects: Dose differences within each Supplement type (Tukey-adjusted)
+
+emm_dose_by_supp <- emmeans(anova_model, ~ dose | supp)
+pairs_dose <- pairs(emm_dose_by_supp, adjust = "tukey")
+kable(summary(pairs_dose), digits = 4,
+caption = "Table 5: Simple Effects of Dose Within Each Supplement Type (Tukey-Adjusted)")
+
+```
+
+
+Post-Hoc Justification and Findings
+
+Because the interaction effect is statistically significant ($p = 0.0219$), simple-effects comparisons are necessary rather than relying solely on main-effect averages:
+
+1. Supplement Comparisons Within Each Dose Level (Holm-adjusted):
+
+	- $0.5\text{ mg/day}$: OJ produces significantly greater tooth length than VC ($\Delta = +5.25$, $t(54) = 3.23$, $p_{\text{Holm}} = 0.0042$).
+	
+	- $1.0\text{ mg/day}$: OJ produces significantly greater tooth length than VC ($\Delta = +5.93$, $t(54) = 3.65$, $p_{\text{Holm}} = 0.0018$).
+	
+	- $2.0\text{ mg/day}$: There is no statistically significant difference between OJ and VC ($\Delta = -0.08$, $t(54) = -0.05$, $p_{\text{Holm}} = 0.9609$).
+	
+2. Dose Comparisons Within Each Supplement Type (Tukey-adjusted):
+
+	- Orange Juice (OJ): Tooth length increases significantly from $0.5$ to $1.0\text{ mg/day}$ ($\Delta = +9.47$, $p_{\text{Tukey}} < 0.0001$) and from $0.5$ to $2.0\text{ mg/day}$ ($\Delta = +12.83$, $p_{\text{Tukey}} < 0.0001$), but plateaus between $1.0$ and $2.0\text{ mg/day}$ ($\Delta = +3.36$, $p_{\text{Tukey}} = 0.1060$).
+	
+	- Ascorbic Acid (VC): Tooth length increases significantly across all pairwise steps: $0.5$ to $1.0\text{ mg/day}$ ($\Delta = +8.79$, $p_{\text{Tukey}} < 0.0001$), $0.5$ to $2.0\text{ mg/day}$ ($\Delta = +18.16$, $p_{\text{Tukey}} < 0.0001$), and $1.0$ to $2.0\text{ mg/day}$ ($\Delta = +9.37$, $p_{\text{Tukey}} < 0.0001$).
+	
+3. Effect Sizes (Partial $\eta^2$):
+
+	- Dose: $\eta_p^2 = 0.7731$ (very large effect; explains $77.3%$ of residual variance).
+	
+	- Supplement: $\eta_p^2 = 0.2238$ (large effect).
+	
+	- Interaction: $\eta_p^2 = 0.1320$ (medium-to-large effect).
+
+
+# 6. Statistical Interpretation and Conclusion
+
+In this balanced two-way factorial experiment ($N = 60$, $n = 10$ per treatment cell), descriptive statistics showed that mean odontoblast length increased with vitamin C dosage across both delivery vehicles, rising from $13.23 \pm 4.46$ to $26.06 \pm 2.66$ in the orange juice (OJ) groups and from $7.98 \pm 2.75$ to $26.14 \pm 4.80$ in the ascorbic acid (VC) groups. Parametric model assumptions were met: residuals satisfied normality via the Q–Q plot and Shapiro–Wilk test ($W = 0.9850, p = 0.6694$), group variances were homogeneous under Levene’s test ($F(5, 54) = 1.7086, p = 0.1484$), and residual diagnostics revealed no influential violations or extreme outliers requiring exclusion.
+
+A Type III Two-Way Between-Subjects ANOVA revealed statistically significant main effects for dose ($F(2, 54) = 92.00, p < 0.0001, \eta_p^2 = 0.7731$) and supplement type ($F(1, 54) = 15.57, p = 0.00023, \eta_p^2 = 0.2238$), qualified by a significant supplement-by-dose interaction ($F(2, 54) = 4.11, p = 0.0219, \eta_p^2 = 0.1320$). Simple-effects comparisons demonstrated that orange juice promoted significantly greater tooth growth than ascorbic acid at $0.5\text{ mg/day}$ ($+5.25, p_{\text{Holm}} = 0.0042$) and $1.0\text{ mg/day}$ ($+5.93, p_{\text{Holm}} = 0.0018$), whereas no difference existed at $2.0\text{ mg/day}$ ($-0.08, p_{\text{Holm}} = 0.9609$). Specifically, tooth length in the OJ group plateaued between $1.0$ and $2.0\text{ mg/day}$ ($p_{\text{Tukey}} = 0.1060$), while tooth length in the VC group continued rising significantly up to $2.0\text{ mg/day}$ ($+9.37, p_{\text{Tukey}} < 0.0001$).
+
+
+# 7. Conclusion, Biological Importance, and Limitations
+
+Vitamin C dosage is both statistically significant and biologically substantial ($\eta_p^2 = 0.7731$), more than doubling odontoblast length between $0.5$ and $2.0\text{ mg/day}$. Biologically, the delivery vehicle matters at low-to-moderate intake levels—where orange juice yields superior odontoblast growth, potentially reflecting differences in absorption or bioavailability—but becomes biologically indistinguishable at high intake ($2.0\text{ mg/day}$) once maximal growth response is approached. Because these results derive from odontoblast measurements in $60$ laboratory guinea pigs under controlled experimental dosing, conclusions are restricted to this animal model and experimental setting and should not be generalized directly to human nutrition, clinical dentistry, or other species without further validation.
+
+# 8. References
+
+1. R Core Team. ToothGrowth: The Effect of Vitamin C on Tooth Growth in Guinea Pigs. R
+Documentation, datasets package. https://stat.ethz.ch/R-manual/R-devel/library/
+datasets/html/ToothGrowth.html
+
+2. Bliss, C. I. (1952). The Statistics of Bioassay. Academic Press.
+
+3. Crampton, E. W. (1947). The growth of the odontoblast of the incisor teeth as a criterion
+of vitamin C intake of the guinea pig. The Journal of Nutrition, 33 (5), 491–504. https:
+//doi.org/10.1093/jn/33.5.491
+
+4. Datanovia. Two-Way ANOVA in R: Two Factors and Their Interaction. https://www.
+datanovia.com/learn/biostatistics/anova/two-way-anova-in-r
